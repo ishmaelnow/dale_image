@@ -471,6 +471,14 @@ def build_interface():
 # 🚀 Entry point
 # =========================================================
 
+# =========================================================
+# 🚀 Gradio App (for Spaces + local)
+# =========================================================
+
+# Hugging Face expects a global `demo` (or `app`) variable.
+demo = build_interface()
+
 if __name__ == "__main__":
-    demo = build_interface()
+    # Local development only
     demo.launch()
+
