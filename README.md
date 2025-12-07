@@ -1,3 +1,14 @@
+---
+title: Koach Image Bot
+emoji: 🎥
+colorFrom: purple
+colorTo: blue
+sdk: gradio
+sdk_version: "4.44.0"
+app_file: app.py
+pinned: false
+---
+
 # 🎬 Hybrid Mistral + OpenAI Image & Storyboard Studio
 
 This project is a small **AI visual studio** built with **Gradio**, combining:
