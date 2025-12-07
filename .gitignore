@@ -1,0 +1,52 @@
+
+---
+
+## ✅ `.gitignore`
+
+Here’s a solid `.gitignore` for this project (Python + venv + Gradio + secrets + generated images):
+
+```gitignore
+# --- Python build / bytecode ---
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+
+# --- Virtual environments ---
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# --- OS / editor junk ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# --- Jupyter / notebooks ---
+.ipynb_checkpoints/
+*.ipynb
+
+# --- Logs & temp files ---
+*.log
+*.tmp
+*.cache/
+
+# --- Local configuration / secrets ---
+.env
+*.env
+
+# --- Generated images & artifacts ---
+images/
+outputs/
+runs/
+
+# --- Hugging Face / Gradio cache (optional) ---
+gradio_cached_examples/
+hf_cache/
