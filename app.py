@@ -1,4 +1,4 @@
-# gradio_image_app.py
+# app.py
 # -------------------
 # Gradio UI for a Hybrid Mistral + OpenAI Image Lab.
 #
@@ -28,6 +28,8 @@ from openai import OpenAI, PermissionDeniedError
 # 🔐 Environment & basic setup
 # =========================================================
 
+# On HF Spaces, secrets should be set as environment variables.
+# Locally, you can keep them in a .env file.
 load_dotenv(dotenv_path=".env")
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
@@ -35,7 +37,7 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-image-1")
 MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY")
 
 if not OPENAI_API_KEY:
-    raise ValueError("OPENAI_API_KEY is missing in .env")
+    raise ValueError("OPENAI_API_KEY is missing in environment or .env")
 
 VALID_IMAGE_MODELS = {
     "gpt-image-1",
@@ -63,6 +65,7 @@ MISTRAL_URL = "https://api.mistral.ai/v1/chat/completions"
 # 🧰 Utility helpers
 # =========================================================
 
+
 def sanitize_filename_from_prompt(prompt: str) -> str:
     """Turn the first few words of a prompt into a safe filename."""
     clean = re.sub(r"[^a-zA-Z0-9\s]", "", prompt.lower())
@@ -75,10 +78,14 @@ def sanitize_filename_from_prompt(prompt: str) -> str:
 def normalize_size(size_label: str) -> str:
     """
     UI passes values like '1024x1024' or 'auto'.
-    We validate them and default to 1024x1024 if something is off.
+    We validate them and:
+      - treat 'auto' as '1024x1024'
+      - default anything invalid to '1024x1024'
     """
     s = (size_label or "").strip()
     if not s:
+        return "1024x1024"
+    if s == "auto":
         return "1024x1024"
     if s not in ALLOWED_SIZES:
         return "1024x1024"
@@ -89,7 +96,12 @@ def normalize_size(size_label: str) -> str:
 # 🤝 Mistral: prompt expansion helpers
 # =========================================================
 
-def mistral_chat(messages: list[dict], model: str = "mistral-small-latest", temperature: float = 0.7) -> str:
+
+def mistral_chat(
+    messages: list[dict],
+    model: str = "mistral-small-latest",
+    temperature: float = 0.7,
+) -> str:
     """
     Minimal helper to call Mistral's chat endpoint and return content text.
     """
@@ -142,13 +154,16 @@ def expand_prompt_with_mistral(user_idea: str) -> str:
         return user_idea
 
 
-def build_storyboard_scenes_with_mistral(movie_idea: str, max_scenes: int = 5) -> list[str]:
+def build_storyboard_scenes_with_mistral(
+    movie_idea: str, max_scenes: int = 5
+) -> list[str]:
     """
     Ask Mistral to turn a short movie idea into a small list of scene descriptions.
     For example, we want something like:
        1. Opening wide shot...
        2. Close-up on the driver...
        3. Night city skyline...
+
     We then use each scene description as an image prompt.
     """
     if not MISTRAL_API_KEY:
@@ -204,6 +219,7 @@ def build_storyboard_scenes_with_mistral(movie_idea: str, max_scenes: int = 5) -
 # 🎨 OpenAI image generation
 # =========================================================
 
+
 def generate_image(prompt: str, model: str = None, size: str = "1024x1024") -> Path:
     """
     Call OpenAI image API and save to disk. Return the Path.
@@ -233,6 +249,7 @@ def generate_image(prompt: str, model: str = None, size: str = "1024x1024") -> P
 # =========================================================
 # 🧩 Gradio callbacks
 # =========================================================
+
 
 def make_single_image(idea: str, size_label: str, style: str, use_mistral: bool):
     """
@@ -273,6 +290,7 @@ def make_single_image(idea: str, size_label: str, style: str, use_mistral: bool)
 def make_storyboard(movie_idea: str, style: str, num_scenes: int, use_mistral: bool):
     """
     Callback for Short Movie Storyboard tab.
+
     Returns:
       - list of (filepath, caption) pairs for a Gradio Gallery
       - text of all scene prompts
@@ -287,7 +305,9 @@ def make_storyboard(movie_idea: str, style: str, num_scenes: int, use_mistral: b
 
     # 1) Build list of scene descriptions
     if use_mistral:
-        scenes = build_storyboard_scenes_with_mistral(combined, max_scenes=num_scenes)
+        scenes = build_storyboard_scenes_with_mistral(
+            combined, max_scenes=int(num_scenes)
+        )
     else:
         # No Mistral: treat as one big scene
         scenes = [combined]
@@ -329,6 +349,7 @@ def make_storyboard(movie_idea: str, style: str, num_scenes: int, use_mistral: b
 # =========================================================
 # 🌐 Gradio UI definition
 # =========================================================
+
 
 def build_interface():
     with gr.Blocks(title="Hybrid Mistral + OpenAI Image Lab") as demo:
@@ -379,7 +400,9 @@ def build_interface():
                             value=True if MISTRAL_API_KEY else False,
                         )
 
-                        generate_btn = gr.Button("Generate image", variant="primary")
+                        generate_btn = gr.Button(
+                            "Generate image", variant="primary"
+                        )
 
                     with gr.Column(scale=1):
                         image_out = gr.Image(
@@ -441,7 +464,9 @@ def build_interface():
                             value=True if MISTRAL_API_KEY else False,
                         )
 
-                        storyboard_btn = gr.Button("Generate storyboard", variant="primary")
+                        storyboard_btn = gr.Button(
+                            "Generate storyboard", variant="primary"
+                        )
 
                     with gr.Column(scale=1):
                         storyboard_gallery = gr.Gallery(
@@ -468,17 +493,15 @@ def build_interface():
 
 
 # =========================================================
-# 🚀 Entry point
-# =========================================================
-
-# =========================================================
 # 🚀 Gradio App (for Spaces + local)
 # =========================================================
 
-# Hugging Face expects a global `demo` (or `app`) variable.
+# Hugging Face Spaces will import `demo` from this file.
 demo = build_interface()
 
-if __name__ == "__main__":
-    # Local development only
-    demo.launch()
+# Workaround for Gradio's schema bug on Spaces: disable the open API endpoint.
+demo.queue(api_open=False)
 
+# Local-only launch:
+if __name__ == "__main__":
+    demo.launch()
