@@ -1,5 +1,5 @@
-gradio==4.29.0
 huggingface_hub==0.23.0
-openai
+gradio==4.44.1
+openai>=1.58.1
 python-dotenv
 requests
