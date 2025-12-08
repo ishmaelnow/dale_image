@@ -1,33 +1,51 @@
-# gradio_image_app.py
+# app.py
 # -------------------
-# Gradio UI for a Hybrid Mistral + OpenAI Image Lab.
+# Hybrid Mistral + OpenAI Image + Storyboard Gradio app
 #
 # Modes:
-#   1) Single Image:
-#        - Idea (+ optional style)
-#        - (Optional) Mistral expands the prompt
-#        - OpenAI (gpt-image-1) generates one image
-#
-#   2) Short Movie Storyboard:
-#        - Idea for a short movie
-#        - Mistral writes a few scene descriptions
-#        - OpenAI generates one image per scene
-#        - Display images as a storyboard (gallery)
+#   1) Single Image
+#   2) Short Movie Storyboard
 
 import os
 import re
 import base64
 from pathlib import Path
+from typing import Any, Dict, List
 
 import requests
 import gradio as gr
 from dotenv import load_dotenv
 from openai import OpenAI, PermissionDeniedError
 
+# ------------------------------------------------------------------
+# 💊 HOTFIX: Gradio / gradio_client JSON-schema bug in HF Spaces
+# ------------------------------------------------------------------
+# In newer Gradio versions the JSON-schema helper sometimes receives a
+# boolean instead of a dict. That triggers:
+#   TypeError: argument of type 'bool' is not iterable
+# We patch gradio_client.utils.get_type to safely handle booleans.
+
+try:
+    from gradio_client import utils as gc_utils  # type: ignore
+
+    _orig_get_type = gc_utils.get_type
+
+    def _safe_get_type(schema: Any) -> str:
+        # If schema is just True/False, treat as "any" instead of crashing.
+        if isinstance(schema, bool):
+            return "Any"
+        return _orig_get_type(schema)
+
+    gc_utils.get_type = _safe_get_type  # type: ignore[attr-defined]
+except Exception as patch_err:  # pragma: no cover
+    # If this fails, we still continue; worst case we get the old error again.
+    print("⚠️  Failed to apply Gradio json-schema hotfix:", patch_err)
+
 # =========================================================
 # 🔐 Environment & basic setup
 # =========================================================
 
+# On HF the .env is optional; locally we use it.
 load_dotenv(dotenv_path=".env")
 
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
@@ -35,8 +53,9 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-image-1")
 MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY")
 
 if not OPENAI_API_KEY:
-    raise ValueError("OPENAI_API_KEY is missing in .env")
+    raise ValueError("OPENAI_API_KEY is missing in environment or .env")
 
+# Ensure we are using a valid image model
 VALID_IMAGE_MODELS = {
     "gpt-image-1",
     "gpt-image-1-mini",
@@ -45,7 +64,6 @@ VALID_IMAGE_MODELS = {
     "dall-e-2",
     "dall-e-3",
 }
-
 if OPENAI_MODEL not in VALID_IMAGE_MODELS:
     print(f"⚠️  '{OPENAI_MODEL}' is not an image model; using 'gpt-image-1'.")
     OPENAI_MODEL = "gpt-image-1"
@@ -62,6 +80,7 @@ MISTRAL_URL = "https://api.mistral.ai/v1/chat/completions"
 # =========================================================
 # 🧰 Utility helpers
 # =========================================================
+
 
 def sanitize_filename_from_prompt(prompt: str) -> str:
     """Turn the first few words of a prompt into a safe filename."""
@@ -89,10 +108,13 @@ def normalize_size(size_label: str) -> str:
 # 🤝 Mistral: prompt expansion helpers
 # =========================================================
 
-def mistral_chat(messages: list[dict], model: str = "mistral-small-latest", temperature: float = 0.7) -> str:
-    """
-    Minimal helper to call Mistral's chat endpoint and return content text.
-    """
+
+def mistral_chat(
+    messages: List[Dict[str, str]],
+    model: str = "mistral-small-latest",
+    temperature: float = 0.7,
+) -> str:
+    """Minimal helper to call Mistral's chat endpoint and return content text."""
     if not MISTRAL_API_KEY:
         raise RuntimeError("MISTRAL_API_KEY not set")
 
@@ -100,11 +122,7 @@ def mistral_chat(messages: list[dict], model: str = "mistral-small-latest", temp
         "Authorization": f"Bearer {MISTRAL_API_KEY}",
         "Content-Type": "application/json",
     }
-    data = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-    }
+    data = {"model": model, "messages": messages, "temperature": temperature}
     resp = requests.post(MISTRAL_URL, headers=headers, json=data, timeout=60)
     resp.raise_for_status()
     result = resp.json()
@@ -129,30 +147,21 @@ def expand_prompt_with_mistral(user_idea: str) -> str:
             f"Idea: {user_idea}"
         )
 
-        expanded = mistral_chat(
-            [
-                {"role": "user", "content": content}
-            ]
-        )
+        expanded = mistral_chat([{"role": "user", "content": content}])
         return expanded or user_idea
-
     except Exception as e:
         print("⚠️  Mistral expansion failed; using original idea.")
         print(f"   Reason: {type(e).__name__}: {e}")
         return user_idea
 
 
-def build_storyboard_scenes_with_mistral(movie_idea: str, max_scenes: int = 5) -> list[str]:
+def build_storyboard_scenes_with_mistral(
+    movie_idea: str, max_scenes: int = 5
+) -> List[str]:
     """
     Ask Mistral to turn a short movie idea into a small list of scene descriptions.
-    For example, we want something like:
-       1. Opening wide shot...
-       2. Close-up on the driver...
-       3. Night city skyline...
-    We then use each scene description as an image prompt.
     """
     if not MISTRAL_API_KEY:
-        # No Mistral key -> just one scene = the idea
         return [movie_idea]
 
     try:
@@ -167,33 +176,22 @@ def build_storyboard_scenes_with_mistral(movie_idea: str, max_scenes: int = 5) -
             f"Short movie idea: {movie_idea}"
         )
 
-        raw = mistral_chat(
-            [
-                {"role": "user", "content": content}
-            ],
-            temperature=0.7,
-        )
+        raw = mistral_chat([{"role": "user", "content": content}], temperature=0.7)
 
-        # Simple parsing: split by lines starting with a number + dot
         lines = [line.strip() for line in raw.splitlines() if line.strip()]
-        scenes: list[str] = []
+        scenes: List[str] = []
         for line in lines:
-            # e.g. "1. A yellow taxi ..." or "1) A yellow taxi ..."
             m = re.match(r"^\d+[\.)]\s*(.+)", line)
             if m:
                 scenes.append(m.group(1).strip())
             else:
-                # If it's not numbered but we already have some scenes, append to last scene
                 if scenes:
                     scenes[-1] += " " + line
 
-        # Safety: if parsing failed, fall back to whole text as one scene
         if not scenes:
             scenes = [raw]
 
-        # Trim to max_scenes
         return scenes[:max_scenes]
-
     except Exception as e:
         print("⚠️  Mistral storyboard failed; using single scene.")
         print(f"   Reason: {type(e).__name__}: {e}")
@@ -204,10 +202,9 @@ def build_storyboard_scenes_with_mistral(movie_idea: str, max_scenes: int = 5) -
 # 🎨 OpenAI image generation
 # =========================================================
 
-def generate_image(prompt: str, model: str = None, size: str = "1024x1024") -> Path:
-    """
-    Call OpenAI image API and save to disk. Return the Path.
-    """
+
+def generate_image(prompt: str, model: str | None = None, size: str = "1024x1024") -> Path:
+    """Call OpenAI image API and save to disk. Return the Path."""
     if model is None:
         model = OPENAI_MODEL
 
@@ -234,10 +231,9 @@ def generate_image(prompt: str, model: str = None, size: str = "1024x1024") -> P
 # 🧩 Gradio callbacks
 # =========================================================
 
+
 def make_single_image(idea: str, size_label: str, style: str, use_mistral: bool):
-    """
-    Callback for Single Image tab.
-    """
+    """Callback for Single Image tab."""
     if not idea.strip():
         return None, "", "Please type an idea for the image."
 
@@ -256,7 +252,6 @@ def make_single_image(idea: str, size_label: str, style: str, use_mistral: bool)
         img_path = generate_image(final_prompt, size=size)
         status = f"✅ Image generated and saved to: {img_path}"
         return str(img_path), final_prompt, status
-
     except PermissionDeniedError as e:
         msg = (
             "❌ Permission denied by OpenAI. It looks like this organization "
@@ -264,13 +259,14 @@ def make_single_image(idea: str, size_label: str, style: str, use_mistral: bool)
             f"Raw error: {e}"
         )
         return None, final_prompt, msg
-
     except Exception as e:
         msg = f"❌ Error while generating image: {type(e).__name__}: {e}"
         return None, final_prompt, msg
 
 
-def make_storyboard(movie_idea: str, style: str, num_scenes: int, use_mistral: bool):
+def make_storyboard(
+    movie_idea: str, style: str, num_scenes: int, use_mistral: bool
+):
     """
     Callback for Short Movie Storyboard tab.
     Returns:
@@ -285,24 +281,23 @@ def make_storyboard(movie_idea: str, style: str, num_scenes: int, use_mistral: b
     if style and style != "None":
         combined += f". Overall style: {style}"
 
-    # 1) Build list of scene descriptions
     if use_mistral:
-        scenes = build_storyboard_scenes_with_mistral(combined, max_scenes=num_scenes)
+        scenes = build_storyboard_scenes_with_mistral(
+            combined, max_scenes=int(num_scenes)
+        )
     else:
-        # No Mistral: treat as one big scene
         scenes = [combined]
 
     if not scenes:
         return [], "", "No scenes were generated."
 
-    size = "1024x1024"  # storyboard: keep it simple
+    size = "1024x1024"
 
     image_entries = []
     scene_texts = []
 
     try:
         for idx, scene_desc in enumerate(scenes, start=1):
-            # Optionally prepend "Storyboard scene" to nudge composition
             prompt = f"Storyboard frame {idx}: {scene_desc}"
             img_path = generate_image(prompt, size=size)
             caption = f"Scene {idx}: {scene_desc}"
@@ -312,7 +307,6 @@ def make_storyboard(movie_idea: str, style: str, num_scenes: int, use_mistral: b
         status = f"✅ Generated {len(image_entries)} storyboard frame(s)."
         all_scenes_text = "\n\n".join(scene_texts)
         return image_entries, all_scenes_text, status
-
     except PermissionDeniedError as e:
         msg = (
             "❌ Permission denied by OpenAI. It looks like this organization "
@@ -320,7 +314,6 @@ def make_storyboard(movie_idea: str, style: str, num_scenes: int, use_mistral: b
             f"Raw error: {e}"
         )
         return [], "\n\n".join(scene_texts), msg
-
     except Exception as e:
         msg = f"❌ Error while generating storyboard: {type(e).__name__}: {e}"
         return [], "\n\n".join(scene_texts), msg
@@ -329,6 +322,7 @@ def make_storyboard(movie_idea: str, style: str, num_scenes: int, use_mistral: b
 # =========================================================
 # 🌐 Gradio UI definition
 # =========================================================
+
 
 def build_interface():
     with gr.Blocks(title="Hybrid Mistral + OpenAI Image Lab") as demo:
@@ -379,7 +373,9 @@ def build_interface():
                             value=True if MISTRAL_API_KEY else False,
                         )
 
-                        generate_btn = gr.Button("Generate image", variant="primary")
+                        generate_btn = gr.Button(
+                            "Generate image", variant="primary"
+                        )
 
                     with gr.Column(scale=1):
                         image_out = gr.Image(
@@ -390,9 +386,7 @@ def build_interface():
                             label="Final prompt sent to OpenAI",
                             lines=6,
                         )
-                        status_out = gr.Markdown(
-                            label="Status",
-                        )
+                        status_out = gr.Markdown(label="Status")
 
                 generate_btn.click(
                     fn=make_single_image,
@@ -441,7 +435,9 @@ def build_interface():
                             value=True if MISTRAL_API_KEY else False,
                         )
 
-                        storyboard_btn = gr.Button("Generate storyboard", variant="primary")
+                        storyboard_btn = gr.Button(
+                            "Generate storyboard", variant="primary"
+                        )
 
                     with gr.Column(scale=1):
                         storyboard_gallery = gr.Gallery(
@@ -454,13 +450,16 @@ def build_interface():
                             label="Scene descriptions",
                             lines=10,
                         )
-                        storyboard_status = gr.Markdown(
-                            label="Status",
-                        )
+                        storyboard_status = gr.Markdown(label="Status")
 
                 storyboard_btn.click(
                     fn=make_storyboard,
-                    inputs=[movie_idea, style_story, num_scenes, use_mistral_story],
+                    inputs=[
+                        movie_idea,
+                        style_story,
+                        num_scenes,
+                        use_mistral_story,
+                    ],
                     outputs=[storyboard_gallery, scenes_text, storyboard_status],
                 )
 
@@ -471,6 +470,12 @@ def build_interface():
 # 🚀 Entry point
 # =========================================================
 
+demo = build_interface()
+
 if __name__ == "__main__":
-    demo = build_interface()
-    demo.launch()
+    # On HF: share=True avoids the "localhost not accessible" check.
+    demo.launch(
+        server_name="0.0.0.0",
+        server_port=7860,
+        share=True,
+    )
